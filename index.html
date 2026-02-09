@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>点对点聊天（带位置共享）</title>
+<title>点对点聊天</title>
 <style>
   *{box-sizing:border-box;margin:0;padding:0;font-family:system-ui,sans-serif}
   body{background:#f2f5fa;padding:10px}
@@ -27,10 +27,8 @@
   button{padding:0 12px;background:#4285F4;color:white;border:none;border-radius:12px}
   #tip{padding:10px;background:#f1f9ff;border-radius:12px;margin-top:8px;font-size:14px}
 
-  /* 位置按钮样式 */
   .loc-btn{padding:0 12px;background:#34A853;color:white;border:none;border-radius:12px;white-space:nowrap}
 
-  /* 设置弹窗 */
   .modal{position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.5);display:none;justify-content:center;align-items:center;z-index:999}
   .modal-content{background:#fff;width:90%;max-width:400px;border-radius:16px;padding:20px}
   .modal-content h3{margin-bottom:14px;text-align:center}
@@ -67,7 +65,6 @@
   </div>
 </div>
 
-<!-- 设置弹窗 -->
 <div class="modal" id="settingModal">
   <div class="modal-content">
     <h3>设置</h3>
@@ -76,8 +73,8 @@
       <input type="text" id="myId" placeholder="例如：abc123">
     </div>
     <div class="modal-row">
-      <label>WebSocket 服务器（默认公共服务器）</label>
-      <input type="text" id="wsUrl" value="wss://echo.websocket.org">
+      <label>WebSocket 服务器</label>
+      <input type="text" id="wsUrl" value="wss://ws.postman-echo.com/raw">
     </div>
     <div class="modal-actions">
       <button onclick="saveSettings()">保存</button>
@@ -91,11 +88,14 @@ let ws;
 let myId = "";
 let targetId = "";
 let pingTimer;
+const DEFAULT_WS = "wss://ws.postman-echo.com/raw";
 
-const DEFAULT_WS = "wss://echo.websocket.org";
-
-function openModal() { document.getElementById("settingModal").style.display = "flex"; }
-function closeModal() { document.getElementById("settingModal").style.display = "none"; }
+function openModal() {
+  document.getElementById("settingModal").style.display = "flex";
+}
+function closeModal() {
+  document.getElementById("settingModal").style.display = "none";
+}
 
 function saveSettings() {
   myId = document.getElementById("myId").value.trim();
@@ -106,6 +106,141 @@ function saveSettings() {
 }
 
 function reconnect(url) {
+  try {
+    if (ws) ws.close();
+  } catch(e){}
+  sysMsg("🔄 连接中...");
+  try {
+    ws = new WebSocket(url);
+  } catch(e){
+    sysMsg("❌ 无法创建连接");
+    return;
+  }
+  ws.onopen = () => {
+    sysMsg("📶 已连接");
+    startPing();
+  };
+  ws.onmessage = onWsMessage;
+  ws.onerror = () => sysMsg("❌ 连接失败");
+  ws.onclose = () => sysMsg("🔌 已断开");
+}
+
+function startPing() {
+  clearInterval(pingTimer);
+  pingTimer = setInterval(() => {
+    if (!ws || ws.readyState !== 1) return;
+    const t = Date.now();
+    try {
+      ws.send(JSON.stringify({ type:"ping", ts:t }));
+    } catch(e){}
+  }, 3000);
+}
+
+function onWsMessage(e) {
+  try {
+    const data = JSON.parse(e.data);
+    if (data.type === "ping" && data.ts) {
+      const dt = Date.now() - data.ts;
+      document.getElementById("ping").innerText = `延迟: ${dt} ms`;
+      return;
+    }
+    if (data.to === myId && data.from) {
+      if (data.type === "msg") {
+        addMsg(data.from, data.text, false);
+      }
+      if (data.type === "location") {
+        addMsg(data.from, `📍位置 ${data.lat.toFixed(4)}, ${data.lng.toFixed(4)}`, false);
+      }
+    }
+  } catch (err) {}
+}
+
+function connectTarget() {
+  targetId = document.getElementById("targetId").value.trim();
+  if (!targetId) { tip("请输入对方ID"); return; }
+  if (!myId) { tip("先设置自己ID"); openModal(); return; }
+  tip("已绑定对方: " + targetId);
+}
+
+function send() {
+  const text = document.getElementById("inputMsg").value.trim();
+  if (!text) return;
+  if (!myId || !targetId) { tip("请先设置ID"); return; }
+  if (!ws || ws.readyState !== 1) { tip("未连接服务器"); return; }
+  try {
+    ws.send(JSON.stringify({
+      type: "msg", from: myId, to: targetId, text: text
+    }));
+    addMsg("我", text, true);
+    document.getElementById("inputMsg").value = "";
+  } catch(e){
+    tip("发送失败");
+  }
+}
+
+function sendLocation() {
+  if (!myId || !targetId) { tip("先设置ID"); return; }
+
+  // GitHub Pages 定位会被安全限制，这里先提示
+  if (location.protocol === "https:") {
+    if (!confirm("GitHub Pages 下定位可能被浏览器拦截，是否继续？")) {
+      return;
+    }
+  }
+
+  if (!navigator.geolocation) {
+    tip("浏览器不支持定位");
+    return;
+  }
+
+  sysMsg("📍 获取位置中...");
+  navigator.geolocation.getCurrentPosition(pos => {
+    const lat = pos.coords.latitude;
+    const lng = pos.coords.longitude;
+    try {
+      ws.send(JSON.stringify({
+        type: "location", from: myId, to: targetId, lat:lat, lng:lng
+      }));
+      addMsg("我", `📍位置: ${lat.toFixed(4)}, ${lng.toFixed(4)}`, true);
+    } catch(e){
+      tip("位置发送失败");
+    }
+  }, err => {
+    sysMsg("❌ 定位失败: " + err.message);
+  });
+}
+
+function addMsg(who, text, isMe) {
+  const chat = document.getElementById("chat");
+  const div = document.createElement("div");
+  div.className = "msg " + (isMe ? "me" : "other");
+  const now = new Date();
+  const h = String(now.getHours()).padStart(2, '0');
+  const m = String(now.getMinutes()).padStart(2, '0');
+  div.innerHTML = `${text}<div class="time">${h}:${m}</div>`;
+  chat.appendChild(div);
+  chat.scrollTop = chat.scrollHeight;
+}
+
+function sysMsg(text) {
+  const chat = document.getElementById("chat");
+  const div = document.createElement("div");
+  div.className = "system";
+  div.innerText = text;
+  chat.appendChild(div);
+  chat.scrollTop = chat.scrollHeight;
+}
+
+function tip(text) {
+  document.getElementById("tip").innerText = text;
+}
+
+window.onload = () => {
+  openModal();
+};
+</script>
+</body>
+</html>
   if (ws) ws.close();
   sysMsg("🔄 正在连接服务器...");
   ws = new WebSocket(url);
